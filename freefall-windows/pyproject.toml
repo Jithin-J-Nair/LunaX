@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freefall-windows"
+version = "0.1.0"
+description = "Freefall for Windows 11: the app client for the Freefall brain (protocol v1), with MCP setup for Claude, ChatGPT and Gemini"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "freefall @ git+https://github.com/walidboulanouar/freefall.git",
+    "PySide6-Essentials>=6.6",
+    "websockets>=15",
+]
+
+[project.scripts]
+freefall-windows = "freefall_windows.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
