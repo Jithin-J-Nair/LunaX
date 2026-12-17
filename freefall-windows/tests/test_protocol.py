@@ -98,10 +98,15 @@ def test_frame_message_header_and_payload():
     assert seq == 42
     assert ts == 1234.5
     assert raw[13:] == jpeg
-    # ts defaults to the shared client clock.
+    # ts defaults to the shared client clock (monotonic seconds): compare
+    # against the clock itself — never an absolute uptime (that assertion
+    # only held on a box that had been up longer than the literal).
+    before = P.now()
     raw2 = P.frame_message(jpeg, 43)
+    after = P.now()
     _, ts2, seq2 = struct.unpack(">BdI", raw2[:13])
-    assert seq2 == 43 and ts2 >= 1234.5
+    assert seq2 == 43
+    assert before - 0.5 <= ts2 <= after + 0.5
 
 
 def test_frame_meta_validates():

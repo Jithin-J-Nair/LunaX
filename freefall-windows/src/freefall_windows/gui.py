@@ -8,6 +8,7 @@ signals (thread-safe to emit).
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -46,6 +47,14 @@ from .mcp_setup import (
     gemini_settings_path,
     merge_mcp_server,
 )
+from .settings import (
+    SettingsDialog,
+    brain_env,
+    current_form,
+    key_env_for,
+    provider_spec,
+)
+from .store import load_settings, save_settings, set_secret
 
 log = logging.getLogger("freefall_windows.gui")
 
@@ -123,6 +132,11 @@ class MainWindow(QMainWindow):
         self.current_task: int | str | None = None
         self._confirm_pending: ConfirmDialog | None = None
         self._last_frame: bytes | None = None
+        # Model settings (Settings → Models).  With no saved file we start
+        # exactly as before — inherit the shell environment — so an explicit
+        # env-configured launch keeps working untouched.
+        self._form = current_form()
+        self.brain_env: dict[str, str] = brain_env(self._form) if load_settings() else {}
 
         self._build_ui()
         self._wire_bridge()
@@ -193,6 +207,12 @@ class MainWindow(QMainWindow):
         root.addWidget(split)
         self.setCentralWidget(central)
 
+        # Menu: model settings (which LLM the brain plans with)
+        smnu = self.menuBar().addMenu("&Settings")
+        models_act = QAction("Models…", self)
+        models_act.triggered.connect(self._open_settings)
+        smnu.addAction(models_act)
+
         # Menu: MCP setup
         mnu = self.menuBar().addMenu("&MCP")
         for name, handler in (
@@ -222,7 +242,7 @@ class MainWindow(QMainWindow):
 
     def _boot(self) -> None:
         try:
-            self.brain = BrainProcess()
+            self.brain = BrainProcess(config_env=self.brain_env)
             self.brain.start()
         except Exception as exc:
             self.status_label.setText(f"Brain failed: {exc}")
@@ -481,6 +501,60 @@ class MainWindow(QMainWindow):
         if self.hooks is not None:
             self.hooks.rebind(executor.killswitch)
         executor.user_event_count = lambda: self.hooks.user_events if self.hooks else 0
+
+    # ------------------------------------------------- model settings ------
+
+    def _open_settings(self) -> None:
+        dlg = SettingsDialog(self._form, self)
+        if not dlg.exec():
+            return
+        vals = dlg.values()
+        # Secrets first: untouched (None) keeps the stored key, "" deletes it.
+        vendor_key_env = key_env_for(str(vals["vendor"]))
+        if vals["vendor_key"] is not None:
+            self._apply_secret(vendor_key_env, vals["vendor_key"])
+        if vals["openai_key"] is not None:
+            self._apply_secret("OPENAI_API_KEY", vals["openai_key"])
+        form = {k: vals[k] for k in ("vendor", "model", "decider", "base_url", "allow_cleartext")}
+        self._form = form
+        save_settings(form)
+        self.brain_env = brain_env(form)
+        self._log(
+            f"model settings: provider={provider_spec(str(form['vendor']), str(form['model']))} "
+            f"decider={form['decider'] or '-'}; restarting brain…"
+        )
+        self._restart_brain()
+
+    @staticmethod
+    def _apply_secret(env_name: str | None, value: str) -> None:
+        if not env_name:
+            return
+        if value == "":
+            set_secret(env_name, None)
+            os.environ.pop(env_name, None)  # a cleared key must not leak back in
+        else:
+            set_secret(env_name, value)
+
+    def _restart_brain(self) -> None:
+        """Provider/model live in the brain's config, so applying means a
+        fresh brain process (same port), then a fresh session."""
+        if self.client:
+            self.client.stop()
+            self.client = None
+        if self.brain:
+            self.brain.stop()
+        self.tasks.clear()
+        self.current_task = None
+        self._refresh_tasks()
+        self.status_label.setText("Restarting brain with the new model…")
+        try:
+            self.brain = BrainProcess(config_env=self.brain_env)
+            self.brain.start()
+        except Exception as exc:
+            self.status_label.setText(f"Brain failed: {exc}")
+            self._log(f"brain: {exc}")
+            return
+        QTimer.singleShot(300, self._start_client)
 
     # ------------------------------------------------------------- MCP -----
 
