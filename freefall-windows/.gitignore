@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec
+build_entry.py
+build_entry_mcp.py

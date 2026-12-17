@@ -34,6 +34,8 @@ from .clock import ClientClock
 from .executor import ExecOutcome, LocalExecutor
 from .protocol import (
     WireCommand,
+    audio_end,
+    audio_message,
     client_state,
     confirm_reply,
     envelope,
@@ -124,6 +126,7 @@ class ProtocolClient:
         self._frames: dict[int, Any] = {}  # seq -> Frame (recent, for mapping)
         self._frame_order: list[int] = []
         self._seq = 0
+        self._audio_seq = 0  # push-to-talk audio frames (kind 2)
         self._send_lock = asyncio.Lock()
         self._closing = False
         self._state_dirty = False
@@ -513,6 +516,28 @@ class ProtocolClient:
             asyncio.run_coroutine_threadsafe(
                 self._send_frame(jpeg, width, height, display, scale, frame), self._loop
             )
+
+    def send_audio(self, pcm: bytes) -> None:
+        """Thread-safe: microphone callback → audio_in (protocol kind 2,
+        PCM16 24 kHz mono). Never raises into the PortAudio callback."""
+        if not pcm or self._loop is None or self._ws is None:
+            return
+        with contextlib.suppress(RuntimeError):  # loop closed under us
+            asyncio.run_coroutine_threadsafe(self._send_audio(pcm), self._loop)
+
+    async def _send_audio(self, pcm: bytes) -> None:
+        self._audio_seq += 1
+        seq = self._audio_seq
+        try:
+            async with self._send_lock:
+                await self._ws.send(audio_message(pcm, seq))
+        except Exception:
+            return  # dropped on disconnect; the brain treats a gap as ordinary
+
+    async def audio_end(self) -> None:
+        """Push-to-talk release: the brain transcribes the utterance and
+        starts (or refuses) a task — ordinary even with no PCM."""
+        await self._send(audio_end())
 
     async def _send_frame(self, jpeg: bytes, width: int, height: int, display: int, scale: float,
                           frame: Any) -> None:

@@ -43,6 +43,13 @@ MCP install helpers for Claude Desktop, ChatGPT and Gemini CLI.
 - **MCP helpers** (menu → MCP): ready-to-paste configs for Claude Desktop,
   ChatGPT and Gemini CLI, plus an optional local HTTP endpoint with a Bearer
   token.
+- **Any local LLM**: Settings → Models lists the models any Ollama /
+  LM Studio / vLLM / OpenAI-compatible server actually has (⟳ Fetch models)
+  — pick one from the dropdown or type any model id.
+- **Voice**: 🎤 hold-to-talk streams your speech to the brain's
+  speech-to-text (local or hosted); the transcript becomes the request.
+- **Help menu**: takeover shortcuts, a Diagnostics doctor report (model,
+  keys by name, local-server reachability), and About.
 
 ## Requirements
 
@@ -69,20 +76,25 @@ Freefall MCP server instead of the GUI).
 The app starts the brain on `127.0.0.1:8765` with a fresh owner token
 (`FREEFALL_OWNER_TOKEN`, consumed by the brain and never logged).
 
-## Choosing a model (Settings → Models)
+## Choosing a model (Settings → Models & Voice)
 
-**Settings → Models…** picks the planner the brain uses — the same surface
-the official macOS app exposes under Settings → brain vendor:
+**Settings — Models & Voice…** picks the planner the brain uses — the same
+surface the official macOS app exposes under Settings → brain vendor, plus
+the speech model for push-to-talk:
 
-- **Cloud**: OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek — paste the
-  key (`OPENROUTER_API_KEY`, …); it is stored in **Windows Credential
-  Manager** and handed only to the brain process this app starts (never
-  written to the settings file, never logged).
-- **Local LLMs**: **Ollama** (`http://localhost:11434/v1`), **LM Studio**
-  (`http://localhost:1234/v1`), **vLLM** (`http://localhost:8000/v1`) or
-  any **OpenAI-compatible** server (set *Base URL* for anything non-default).
-  Pick a model with vision for screen understanding (e.g. `qwen2.5vl:7b`,
-  `llava`, `llama3.2-vision`).
+- **Cloud**: OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, or the
+  **ChatGPT plan** (`chatgpt:` — uses your signed-in Codex CLI, no key) —
+  paste the key (`OPENROUTER_API_KEY`, …); it is stored in **Windows
+  Credential Manager** and handed only to the brain process this app starts
+  (never written to the settings file, never logged).
+- **Local LLMs — any model, any server**: **Ollama**
+  (`http://localhost:11434/v1`), **LM Studio** (`http://localhost:1234/v1`),
+  **vLLM** (`http://localhost:8000/v1`) or any **OpenAI-compatible** server
+  (set *Base URL* for anything non-default). Press **⟳ Fetch models** and
+  the dropdown fills with whatever that server has — every pulled Ollama
+  model, every loaded LM Studio model — or type any id yourself (the app
+  warns if it isn't in the server's list). Pick a model with vision for
+  screen understanding (e.g. `qwen2.5vl:7b`, `llava`, `llama3.2-vision`).
 - **Decision model**: `local` (offline heuristic, no key — the default
   here) or `openai:gpt-6-luna` (the brain's official default; needs
   `OPENAI_API_KEY`).
@@ -99,12 +111,12 @@ Quick recipes:
 
 ```powershell
 # Cloud (one key, many models)
-#   Settings → Models → OpenRouter → paste OPENROUTER_API_KEY → Save & restart
+#   Settings → OpenRouter → paste OPENROUTER_API_KEY → Save & restart
 
-# Fully local with Ollama
+# Any local model through Ollama
 ollama serve
-ollama pull qwen2.5vl:7b
-#   Settings → Models → Ollama (local) → model qwen2.5vl:7b
+ollama pull qwen2.5vl:7b          # or llava, llama3.2, deepseek-r1, ...
+#   Settings → Ollama (local) → ⟳ Fetch models → pick from the list
 #   Decision model: local → Save & restart
 ```
 
@@ -123,6 +135,32 @@ string picks the planner, and a scripted provider works offline:
 $env:FREEFALL_PROVIDER = "fake:demo"   # plays the first-run dry demo
 freefall-windows
 ```
+
+## Voice — push to talk (🎤)
+
+Hold the 🎤 button next to the input, speak, release: the audio is streamed
+to the brain as `audio_in` frames (PCM16 24 kHz mono, the official
+protocol), and `input.audio.end` on release hands it to the brain's
+**speech-to-text** — the transcript starts a task exactly like typing it.
+
+**Settings → Speech model** picks the transcriber:
+
+| Spec                     | Where the audio goes                          |
+|--------------------------|-----------------------------------------------|
+| `openai:gpt-4o-mini-transcribe` (default) | OpenAI — needs `OPENAI_API_KEY` |
+| `parakeet:v3`            | **on this computer** (freefall's local speech) |
+| `whisper-local`          | **on this computer** (local whisper server)    |
+| `groq:whisper-large-v3-turbo` | Groq — needs `GROQ_API_KEY`                |
+| `off`                    | push-to-talk disabled                          |
+
+Anything `freefall serve --stt …` accepts can be typed in. "No speech
+heard", "No key for …" and friends arrive as Activity errors, same as the
+official app. If Windows blocks the mic: Settings → Privacy → Microphone.
+
+**Help → Diagnostics** shows a doctor report you can copy: effective model,
+decision/speech specs, brain & session state, API key *names* (never
+values), and whether ollama/lmstudio/vllm answer — with the exact start
+command (`ollama serve`, …) when one doesn't.
 
 ## MCP setup (Claude / ChatGPT / Gemini)
 

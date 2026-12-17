@@ -45,6 +45,7 @@ sys.exit(main())
     --name FreefallWindow `
     --paths (Join-Path $root "src") `
     --collect-all freefall `
+    --collect-all sounddevice `
     --collect-submodules mcp `
     --collect-submodules PySide6 `
     --hidden-import freefall_windows `

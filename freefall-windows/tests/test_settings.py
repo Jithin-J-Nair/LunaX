@@ -240,7 +240,12 @@ def test_dialog_vendor_switch_updates_key_label(qt_app):
 def test_dialog_model_placeholder_for_local_vendor(qt_app):
     dlg = SettingsDialog()
     dlg.vendor_box.setCurrentIndex(dlg.vendor_box.findData("ollama"))
-    assert "vision" in dlg.model_edit.placeholderText()
+    # Local vendors point at the fetch button; the box is a combo now.
+    assert "list them" in dlg.model_box.lineEdit().placeholderText()
+    assert not dlg.fetch_btn.isHidden()  # hidden state, not screen visibility
+    dlg.vendor_box.setCurrentIndex(dlg.vendor_box.findData("openai"))
+    assert "model id" in dlg.model_box.lineEdit().placeholderText()
+    assert dlg.fetch_btn.isHidden()  # cloud vendors have nothing to fetch
 
 
 # --------------------------------------------------------- main window -----
@@ -258,6 +263,18 @@ def test_main_window_has_settings_menu(qt_app, monkeypatch):
                              if "Settings" in a.text())
         actions = [a.text() for a in settings_menu.actions()]
         assert any("Models" in t for t in actions), actions
+        assert any("Voice" in t for t in actions), actions
+        # Help: shortcuts, diagnostics, about.
+        titles = [a.text() for a in win.menuBar().actions()]
+        assert any("Help" in t for t in titles), titles
+        help_menu = next(a.menu() for a in win.menuBar().actions() if "Help" in a.text())
+        helps = [a.text() for a in help_menu.actions()]
+        assert any("Diagnostics" in t for t in helps), helps
+        assert any("Shortcuts" in t for t in helps), helps
+        assert any("About" in t for t in helps), helps
+        # Push-to-talk button between the input and Run.
+        assert win.mic_btn.isCheckable()
+        assert win.mic_btn.toolTip().startswith("Push to talk")
         # No saved settings → the brain inherits the environment untouched.
         assert win.brain_env == {}
     finally:
