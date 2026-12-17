@@ -266,6 +266,77 @@ def test_full_flow_through_brain_and_mcp(e2e):
             pass
 
 
+def test_push_to_talk_voice_starts_task():
+    """Protocol voice path end to end: binary audio_in (PCM16 24 kHz) chunks
+    while 'holding the button', input.audio.end on release, the brain's
+    scripted STT (fake:<text>) transcribes it, and the resulting text starts
+    a real task — exactly what 🎤 does in the GUI."""
+    import array
+    import math
+
+    from freefall_windows.protocol import audio_message
+
+    stt_text = "run the voice demo task"  # 5 words: FakeSTT yields them all
+    # ~2.2 s of loud 440 Hz at 24 kHz: heard_speech passes, FakeSTT's
+    # words-per-second growth covers every word (needs >= 5/3 s).
+    n = int(AUDIO_RATE := 24000) * 22 // 10
+    pcm = array.array(
+        "h", (int(9000 * math.sin(2 * math.pi * 440 * i / 24000)) for i in range(n))
+    ).tobytes()
+
+    port = free_port()
+    control = socket_path(port)
+    if control.exists():
+        control.unlink()
+    brain = BrainProcess(
+        port=port,
+        config_env={"FREEFALL_PROVIDER": "fake:demo", "FREEFALL_STT": f"fake:{stt_text}"},
+    )
+    brain.start()
+    client, st = connect(brain)
+    stop_pump = threading.Event()
+    try:
+        wait_until(lambda: st["connected"] is not None, 20, "session.created",
+                   lambda: dbg(brain, st))
+        start_pump(client, stop_pump)
+        wait_until(lambda: st["frame_sent"].is_set(), 20, "first frame sent",
+                   lambda: dbg(brain, st))
+
+        # Hold: stream the utterance as audio_in frames (0.15 s each).
+        step = 24000 * 2 * 15 // 100  # bytes per 150 ms
+        for i in range(0, len(pcm), step):
+            chunk = pcm[i : i + step]
+            assert chunk == audio_message(chunk, seq=1)[13:]  # wire format
+            client.send_audio(chunk)
+        # Release: input.audio.end closes the utterance.
+        client.call(client.audio_end()).result(timeout=10)
+
+        wait_until(
+            lambda: any(t.get("state") in TERMINAL for t in st["tasks"].values()),
+            90,
+            "the voice task reaching a terminal state",
+            lambda: dbg(brain, st),
+        )
+        task = next(t for t in st["tasks"].values() if t.get("state") in TERMINAL)
+        assert task["state"] == "done", dbg(brain, st)
+        # The transcript became the task text (title carries the words).
+        title = str(task.get("title") or task.get("text") or "")
+        assert "voice demo" in title.lower(), (title, dbg(brain, st))
+        assert st["errors"] == [], dbg(brain, st)
+        assert st["connected"].provider == "fake:demo", dbg(brain, st)
+    finally:
+        stop_pump.set()
+        try:
+            client.stop()
+        except Exception:
+            pass
+        brain.stop()
+        try:
+            control.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def test_owner_mismatch_is_refused(e2e):
     """A client with the wrong owner token never gets a session (owner_only)."""
     brain = e2e

@@ -36,8 +36,10 @@ from PySide6.QtWidgets import (
 from .brain import BrainProcess
 from .capture import FramePump, display_infos, primary_display
 from .client import ClientConfig, ProtocolClient, SessionInfo
+from .diagnostics import build_diagnostics
 from .executor import LocalExecutor
 from .hooks import InputHooks
+from .voice import PushToTalk
 from .mcp_setup import (
     HttpMcp,
     chatgpt_config,
@@ -137,6 +139,7 @@ class MainWindow(QMainWindow):
         # env-configured launch keeps working untouched.
         self._form = current_form()
         self.brain_env: dict[str, str] = brain_env(self._form) if load_settings() else {}
+        self.ptt: PushToTalk | None = None  # push-to-talk (voice) recorder
 
         self._build_ui()
         self._wire_bridge()
@@ -172,6 +175,16 @@ class MainWindow(QMainWindow):
         self.input.setPlaceholderText("Tell Freefall what to do on this screen…")
         self.input.returnPressed.connect(self._submit)
         input_row.addWidget(self.input, 1)
+        self.mic_btn = QPushButton("🎤")
+        self.mic_btn.setCheckable(True)
+        self.mic_btn.setFixedWidth(42)
+        self.mic_btn.setToolTip(
+            "Push to talk — hold to speak, release to send it to speech-to-text "
+            "(Settings → Voice)."
+        )
+        self.mic_btn.pressed.connect(self._mic_down)
+        self.mic_btn.released.connect(self._mic_up)
+        input_row.addWidget(self.mic_btn)
         self.run_btn = QPushButton("Run")
         self.run_btn.clicked.connect(self._submit)
         input_row.addWidget(self.run_btn)
@@ -207,9 +220,9 @@ class MainWindow(QMainWindow):
         root.addWidget(split)
         self.setCentralWidget(central)
 
-        # Menu: model settings (which LLM the brain plans with)
+        # Menu: settings (model + voice — the official app's Settings panes)
         smnu = self.menuBar().addMenu("&Settings")
-        models_act = QAction("Models…", self)
+        models_act = QAction("Settings — Models && Voice…", self)
         models_act.triggered.connect(self._open_settings)
         smnu.addAction(models_act)
 
@@ -224,6 +237,17 @@ class MainWindow(QMainWindow):
             act = QAction(name, self)
             act.triggered.connect(handler)
             mnu.addAction(act)
+
+        # Menu: Help
+        hlp = self.menuBar().addMenu("&Help")
+        for name, handler in (
+            ("Shortcuts & takeover…", self._shortcuts),
+            ("Diagnostics…", self._diagnostics),
+            ("About…", self._about),
+        ):
+            act = QAction(name, self)
+            act.triggered.connect(handler)
+            hlp.addAction(act)
 
     def _wire_bridge(self) -> None:
         b = self.bridge
@@ -341,6 +365,9 @@ class MainWindow(QMainWindow):
             f"Connected to {info.brain} · session {info.session} · {owner}\n"
             f"provider={info.provider} decider={info.decider}"
         )
+        # The effective model stays visible even after labels overwrite the
+        # status line (the question users ask most: which model is this on?).
+        self.setWindowTitle(f"Freefall for Windows — {info.provider}")
         self._log(f"connected ({owner}); provider={info.provider}")
 
     def _on_disconnected(self, why: str) -> None:
@@ -464,6 +491,7 @@ class MainWindow(QMainWindow):
             self._mark_state()
 
     def _reconnect(self, *, mode: str | None = None) -> None:
+        self._mic_abort()  # the utterance belongs to the ending session
         if self.client:
             self.client.stop()  # stop() closes the socket and ends the loop
             self.client = None
@@ -515,13 +543,17 @@ class MainWindow(QMainWindow):
             self._apply_secret(vendor_key_env, vals["vendor_key"])
         if vals["openai_key"] is not None:
             self._apply_secret("OPENAI_API_KEY", vals["openai_key"])
-        form = {k: vals[k] for k in ("vendor", "model", "decider", "base_url", "allow_cleartext")}
+        form = {
+            k: vals[k]
+            for k in ("vendor", "model", "decider", "base_url", "allow_cleartext",
+                      "stt", "stt_language")
+        }
         self._form = form
         save_settings(form)
         self.brain_env = brain_env(form)
         self._log(
-            f"model settings: provider={provider_spec(str(form['vendor']), str(form['model']))} "
-            f"decider={form['decider'] or '-'}; restarting brain…"
+            f"settings saved: provider={provider_spec(str(form['vendor']), str(form['model']))} "
+            f"decider={form['decider'] or '-'} stt={form['stt'] or '-'}; restarting brain…"
         )
         self._restart_brain()
 
@@ -538,6 +570,7 @@ class MainWindow(QMainWindow):
     def _restart_brain(self) -> None:
         """Provider/model live in the brain's config, so applying means a
         fresh brain process (same port), then a fresh session."""
+        self._mic_abort()
         if self.client:
             self.client.stop()
             self.client = None
@@ -606,12 +639,132 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "MCP", f"Could not start HTTP MCP: {exc}")
 
+    # ------------------------------------------------------------- voice ---
+
+    def _mic_down(self) -> None:
+        """Hold 🎤: open the mic; chunks stream to the brain as audio_in."""
+        if self.client is None:
+            self.mic_btn.setChecked(False)
+            self._log("voice: connect first (no session)")
+            return
+        client = self.client
+        ptt = PushToTalk(
+            send_chunk=client.send_audio,
+            send_end=lambda: client.call(client.audio_end()),
+            on_error=lambda msg: self.bridge.error.emit("mic", msg),
+        )
+        err = ptt.start()
+        if err:
+            self.mic_btn.blockSignals(True)
+            self.mic_btn.setChecked(False)
+            self.mic_btn.blockSignals(False)
+            self._log(f"voice: {err}")
+            if "privacy" in err.lower() or "denied" in err.lower():
+                self._log("hint: Windows Settings → Privacy → Microphone")
+            return
+        self.ptt = ptt
+        self._log("🎙 listening — release to send")
+
+    def _mic_up(self) -> None:
+        ptt = self.ptt
+        self.ptt = None
+        if ptt is None or not ptt.recording:
+            return
+        secs = ptt.stop()
+        if secs <= 0.05:
+            self._log("voice: nothing recorded (held too short)")
+            return
+        self._log(f"🎙 {secs:.1f}s sent — transcribing…")
+
+    def _mic_abort(self) -> None:
+        """Session going away: close the mic without sending input.audio.end."""
+        ptt, self.ptt = self.ptt, None
+        if ptt is not None:
+            ptt.stop(send_end=False)
+        if getattr(self, "mic_btn", None) is not None and self.mic_btn.isChecked():
+            self.mic_btn.blockSignals(True)
+            self.mic_btn.setChecked(False)
+            self.mic_btn.blockSignals(False)
+
+    # -------------------------------------------------------------- help ---
+
+    def _shortcuts(self) -> None:
+        QMessageBox.information(
+            self,
+            "Freefall — shortcuts & takeover",
+            "Your hands always win over the agent:\n\n"
+            "• Type a request and press Enter or Run\n"
+            "• 🎤 Hold to talk — release to send it to speech-to-text\n"
+            "• Esc — interrupt the current batch (the agent pauses)\n"
+            "• Esc twice — stop everything and reconnect\n"
+            "• Moving the mouse fast also interrupts a busy batch\n"
+            "• Drive mode needs the consent checkbox; the confirmation\n"
+            "  dialog auto-denies after 60 seconds\n"
+            "• Dry-run plans and shows; Background works one app;\n"
+            "  Drive acts for real; Guide only explains",
+        )
+
+    def _diagnostics(self) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit
+
+        try:
+            from importlib import metadata
+
+            version = metadata.version("freefall-windows")
+        except Exception:
+            version = "0.1.0"
+        report = build_diagnostics(
+            form=self._form,
+            version=version,
+            brain_port=self.brain.port if self.brain else 8765,
+            brain_open=bool(self.brain and BrainProcess.port_open(self.brain.port)),
+            connected=self.client is not None,
+            provider=self.status_label.text().split("provider=")[-1].split("\n")[-1].split(" decider=")[0]
+            if "provider=" in self.status_label.text()
+            else None,
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Freefall — diagnostics")
+        dlg.setMinimumSize(560, 420)
+        v = QVBoxLayout(dlg)
+        text = QPlainTextEdit(report)
+        text.setReadOnly(True)
+        v.addWidget(text, 1)
+        buttons = QDialogButtonBox()
+        copy_btn = buttons.addButton("Copy report", QDialogButtonBox.ButtonRole.ActionRole)
+        close_btn = buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(report))
+        close_btn.clicked.connect(dlg.accept)
+        v.addWidget(buttons)
+        dlg.exec()
+
+    def _about(self) -> None:
+        try:
+            from importlib import metadata
+
+            version = metadata.version("freefall-windows")
+        except Exception:
+            version = "0.1.0"
+        QMessageBox.about(
+            self,
+            "About Freefall for Windows",
+            f"<b>Freefall for Windows</b> {version}<br><br>"
+            "The Windows desktop client for the Freefall AI computer-use brain: "
+            "it starts the brain locally, streams your screen, runs its plans with "
+            "a real Windows input backend, and connects MCP to Claude/ChatGPT/Gemini."
+            "<br><br>Upstream project: "
+            "<a href='https://github.com/walidboulanouar/freefall'>"
+            "github.com/walidboulanouar/freefall</a><br>"
+            "Protocol: freefall-protocol.v1 · MIT licensed",
+        )
+
     # ----------------------------------------------------------- misc ------
 
     def _log(self, line: str) -> None:
         self.log.appendPlainText(line)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._mic_abort()
         if self.pump:
             self.pump.stop()
         if self.hooks:

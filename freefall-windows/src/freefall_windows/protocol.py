@@ -38,6 +38,24 @@ def frame_message(jpeg: bytes, seq: int, ts: float | None = None) -> bytes:
     return MEDIA_HEADER.pack(KIND_SCREEN_FRAME, now() if ts is None else ts, seq) + jpeg
 
 
+def audio_message(pcm: bytes, seq: int, ts: float | None = None) -> bytes:
+    """Binary audio_in frame (protocol x-media kind 2): PCM16 24 kHz mono.
+
+    The brain validates the payload as whole PCM16 samples; `seq` is not
+    checked for audio (only screen frames gate on it), but a per-session
+    counter keeps the wire tidy.
+    """
+    if len(pcm) % 2:
+        raise ValueError("PCM16 payload must contain whole samples")
+    return MEDIA_HEADER.pack(KIND_AUDIO_IN, now() if ts is None else ts, seq) + pcm
+
+
+def audio_end() -> str:
+    """input.audio.end: release of the push-to-talk button — the brain now
+    transcribes the accumulated utterance (empty data per the schema)."""
+    return envelope("input.audio.end", {})
+
+
 def frame_meta(seq: int, *, width: int, height: int, display: int, scale: float, captured: float) -> str:
     return envelope(
         "media.frame.meta",
