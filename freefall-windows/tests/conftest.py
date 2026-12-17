@@ -51,15 +51,30 @@ def _loadable(name: str) -> bool:
         return False
 
 
-def _undefined_nm(lib: pathlib.Path) -> set[str]:
+def _undefined_nm(lib: pathlib.Path) -> dict[str, set[str]]:
+    """undefined syms in *lib*: base name -> set of version tags ("" = none).
+
+    nm prints versioned undefined symbols as ``name@VERSION``; the C stub can
+    only define ``name``, but the version script must declare the exact
+    version node the consumer VERNEEDs (e.g. V_0.5.0, LIBDBUS_1_3).
+    """
     out = subprocess.run(
         ["nm", "-D", "--undefined-only", str(lib)], capture_output=True, text=True, check=False
     )
-    names: set[str] = set()
+    names: dict[str, set[str]] = {}
     for line in out.stdout.splitlines():
         parts = line.split()
-        if parts:
-            names.add(parts[-1])
+        if not parts:
+            continue
+        tok = parts[-1]
+        if "@" in tok:
+            base, _, ver = tok.partition("@")
+            ver = ver.lstrip("@")
+        else:
+            base, ver = tok, ""
+        if not base or not all(c.isalnum() or c == "_" for c in base):
+            continue  # not a C identifier we could compile
+        names.setdefault(base, set()).add(ver)
     return names
 
 
@@ -73,16 +88,29 @@ def _qt_shared_libs() -> list[pathlib.Path]:
 def _build_stub(name: str) -> None:
     """Compile a stub `name` for the undefined Qt symbols of its family."""
     pattern = PREFIX[name]
-    undefined: set[str] = set()
+    undefined: dict[str, set[str]] = {}
     for lib in _qt_shared_libs():
-        undefined.update(s for s in _undefined_nm(lib) if pattern.match(s))
+        for base, vers in _undefined_nm(lib).items():
+            if pattern.match(base):
+                undefined.setdefault(base, set()).update(vers)
     if not undefined:
         raise RuntimeError(f"no undefined {name} symbols found in PySide6")
-    ver = SONAME_VER[name]
-    version_script = "\n".join(
-        f"{name} {{ global: {'; '.join(sorted(undefined))}; }};" if ver is None
-        else f"{name} {{ global: {'; '.join(sorted(undefined))}; }} {name}.{ver};"
-    )
+    # Version script: one node per exact version Qt VERNEEDs, plus a node
+    # named after the soname for unversioned symbols (or the whole set when
+    # nothing is versioned, as with GL/EGL).
+    versions = sorted(set().union(*undefined.values()) - {""})
+    lines: list[str] = []
+    if not versions:
+        syms = "; ".join(sorted(undefined))
+        lines.append(f"{name} {{ global: {syms}; }};")
+    else:
+        plain = sorted(b for b, v in undefined.items() if "" in v)
+        if plain:
+            lines.append(f"{name} {{ global: {'; '.join(plain)}; }};")
+        for ver in versions:
+            members = sorted(b for b, v in undefined.items() if ver in v)
+            lines.append(f"{ver} {{ global: {'; '.join(members)}; }};")
+    version_script = "\n".join(lines)
     c_src = "\n".join(f"void {s}(void) {{}}" for s in sorted(undefined))
     STUB_DIR.mkdir(parents=True, exist_ok=True)
     c_path = STUB_DIR / (name.replace(".so", "") + ".c")
@@ -90,11 +118,13 @@ def _build_stub(name: str) -> None:
     so_path = STUB_DIR / name
     c_path.write_text(c_src + "\n", encoding="utf-8")
     map_path.write_text(version_script + "\n", encoding="utf-8")
-    subprocess.run(
+    proc = subprocess.run(
         ["gcc", "-shared", "-fPIC", "-o", str(so_path), str(c_path),
          "-Wl,--version-script," + str(map_path), "-Wl,-soname," + name],
-        check=True, capture_output=True,
+        capture_output=True, text=True, check=False,
     )
+    if proc.returncode != 0:
+        raise RuntimeError(f"gcc failed for {name}: {proc.stderr.strip()[:500]}")
 
 
 QT_READY = True
@@ -105,7 +135,8 @@ if sys.platform != "win32":
             if not (STUB_DIR / name).exists():
                 try:
                     _build_stub(name)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 — skip GUI tests, say why
+                    print(f"stub build failed for {name}: {exc}", file=sys.stderr)
                     QT_READY = False
     for name in missing:
         path = STUB_DIR / name

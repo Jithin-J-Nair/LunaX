@@ -67,9 +67,57 @@ client without the window), `--mcp` / `--mcp-http 127.0.0.1:8766` (run the
 Freefall MCP server instead of the GUI).
 
 The app starts the brain on `127.0.0.1:8765` with a fresh owner token
-(`FREEFALL_OWNER_TOKEN`, consumed by the brain and never logged). Set your
-planner key the usual way (`OPENROUTER_API_KEY`, …) before launching, or
-point `FREEFALL_PROVIDER` at a scripted provider to try it offline:
+(`FREEFALL_OWNER_TOKEN`, consumed by the brain and never logged).
+
+## Choosing a model (Settings → Models)
+
+**Settings → Models…** picks the planner the brain uses — the same surface
+the official macOS app exposes under Settings → brain vendor:
+
+- **Cloud**: OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek — paste the
+  key (`OPENROUTER_API_KEY`, …); it is stored in **Windows Credential
+  Manager** and handed only to the brain process this app starts (never
+  written to the settings file, never logged).
+- **Local LLMs**: **Ollama** (`http://localhost:11434/v1`), **LM Studio**
+  (`http://localhost:1234/v1`), **vLLM** (`http://localhost:8000/v1`) or
+  any **OpenAI-compatible** server (set *Base URL* for anything non-default).
+  Pick a model with vision for screen understanding (e.g. `qwen2.5vl:7b`,
+  `llava`, `llama3.2-vision`).
+- **Decision model**: `local` (offline heuristic, no key — the default
+  here) or `openai:gpt-6-luna` (the brain's official default; needs
+  `OPENAI_API_KEY`).
+- **Demo**: `fake:demo`, offline, no key.
+
+**Save & restart** reboots the brain with the new environment and
+reconnects; the Activity line then shows the effective
+`provider=vendor:model`. Without a saved setting the app behaves exactly
+as before: it inherits your shell environment (`OPENROUTER_API_KEY`,
+`FREEFALL_PROVIDER`, `~/.config/freefall/config.toml`, …). Settings live in
+`%LOCALAPPDATA%\FreefallForWindows\settings.json`.
+
+Quick recipes:
+
+```powershell
+# Cloud (one key, many models)
+#   Settings → Models → OpenRouter → paste OPENROUTER_API_KEY → Save & restart
+
+# Fully local with Ollama
+ollama serve
+ollama pull qwen2.5vl:7b
+#   Settings → Models → Ollama (local) → model qwen2.5vl:7b
+#   Decision model: local → Save & restart
+```
+
+Or keep using plain environment variables before launch:
+
+```powershell
+$env:OPENROUTER_API_KEY = "sk-..."
+$env:FREEFALL_DECIDER   = "local"
+freefall-windows
+```
+
+The same provider rules come from the official repo: one `vendor:model`
+string picks the planner, and a scripted provider works offline:
 
 ```powershell
 $env:FREEFALL_PROVIDER = "fake:demo"   # plays the first-run dry demo
